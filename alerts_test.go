@@ -475,6 +475,24 @@ func TestAlertIgnorePauseOnServer(t *testing.T) {
 	}
 }
 
+// A switch port can carry more than one link, e.g. a discovered one next to the manual one to
+// the server; the server's flag must count whichever link comes first.
+func TestAlertIgnorePauseOnServerWithSecondLink(t *testing.T) {
+	s := testStore(t)
+	secret, _ := s.encrypt(`{"community":"c"}`)
+	_, _ = s.db.Exec("INSERT INTO devices(name,address,os,snmp_version,credential,status) VALUES('core','192.0.2.1','swos','2c',?,'online'),('edge','192.0.2.2','swos','2c',?,'online')", secret, secret)
+	_, _ = s.db.Exec("INSERT INTO devices(name,address,os,kind,snmp_version,credential,status,ignore_pause) VALUES('nas','external:1','external','server','',?,'unknown',1)", secret)
+	now := time.Now().Unix()
+	_, _ = s.db.Exec("INSERT INTO interfaces(device_id,if_index,name,status,rx_pause,last_sample,first_up) VALUES(1,1,'ether1','up',9000,?,1),(2,1,'ether1','up',0,?,1),(3,1,'Anslutning','unknown',NULL,NULL,1)", now, now)
+	_, _ = s.db.Exec("INSERT INTO links(a_interface_id,b_interface_id,source) VALUES(1,2,'mac'),(1,3,'manual')")
+	a, sent := testAlerter(s)
+	a.evaluate(t.Context())
+	a.evaluate(t.Context())
+	if got := sent(); len(got) != 0 {
+		t.Fatalf("switch port towards a server that ignores pause alarmed: %v", got)
+	}
+}
+
 func TestAlertNewPort(t *testing.T) {
 	s := testStore(t)
 	secret, _ := s.encrypt(`{"community":"c"}`)
