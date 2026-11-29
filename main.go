@@ -251,6 +251,8 @@ type deviceView struct {
 	// IgnorePause turns off RX pause alarms for the device's ports, or for a server or cloud the
 	// switch port it is linked to; port down still alarms.
 	IgnorePause bool `json:"ignorePause"`
+	// IgnoreErrors does the same for RX/TX error alarms.
+	IgnoreErrors bool `json:"ignoreErrors"`
 }
 type interfaceView struct {
 	ID          int64    `json:"id"`
@@ -295,7 +297,7 @@ func (a *server) topology(w http.ResponseWriter, r *http.Request) {
 	interfaces := []interfaceView{}
 	links := []linkView{}
 	candidates := []candidateView{}
-	rows, err := a.store.db.QueryContext(ctx, "SELECT id,name,address,resolved,location,os,kind,snmp_version,web_user,status,last_seen,last_error,map_x,map_y,ignore_pause FROM devices ORDER BY name")
+	rows, err := a.store.db.QueryContext(ctx, "SELECT id,name,address,resolved,location,os,kind,snmp_version,web_user,status,last_seen,last_error,map_x,map_y,ignore_pause,ignore_errors FROM devices ORDER BY name")
 	if err != nil {
 		writeError(w, 500, "Kunde inte läsa enheter")
 		return
@@ -303,7 +305,7 @@ func (a *server) topology(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var x deviceView
 		var last *int64
-		if rows.Scan(&x.ID, &x.Name, &x.Address, &x.Resolved, &x.Location, &x.OS, &x.Kind, &x.SNMPVersion, &x.WebUser, &x.Status, &last, &x.LastError, &x.X, &x.Y, &x.IgnorePause) == nil {
+		if rows.Scan(&x.ID, &x.Name, &x.Address, &x.Resolved, &x.Location, &x.OS, &x.Kind, &x.SNMPVersion, &x.WebUser, &x.Status, &last, &x.LastError, &x.X, &x.Y, &x.IgnorePause, &x.IgnoreErrors) == nil {
 			x.LastSeen = last
 			devices = append(devices, x)
 		}
@@ -563,14 +565,20 @@ func (a *server) deviceAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	// Each flag is optional, so turning one on leaves the other as it is.
 	var input struct {
-		IgnorePause bool `json:"ignorePause"`
+		IgnorePause  *bool `json:"ignorePause"`
+		IgnoreErrors *bool `json:"ignoreErrors"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	result, err := a.store.db.ExecContext(r.Context(), "UPDATE devices SET ignore_pause=? WHERE id=?", input.IgnorePause, id)
+	if input.IgnorePause == nil && input.IgnoreErrors == nil {
+		writeError(w, 400, "Inget att ändra")
+		return
+	}
+	result, err := a.store.db.ExecContext(r.Context(), "UPDATE devices SET ignore_pause=COALESCE(?,ignore_pause),ignore_errors=COALESCE(?,ignore_errors) WHERE id=?", input.IgnorePause, input.IgnoreErrors, id)
 	if err != nil {
 		writeError(w, 500, "Kunde inte spara enheten")
 		return

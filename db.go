@@ -127,6 +127,8 @@ func openStore() (*store, error) {
 		"ALTER TABLE maintenance ADD COLUMN device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE",
 		// A device whose RX pause alarms are turned off; its ports still alarm when they go down.
 		"ALTER TABLE devices ADD COLUMN ignore_pause INTEGER NOT NULL DEFAULT 0",
+		// A device whose RX/TX error alarms are turned off, e.g. until a known bad cable is fixed.
+		"ALTER TABLE devices ADD COLUMN ignore_errors INTEGER NOT NULL DEFAULT 0",
 	} {
 		if _, err := db.Exec(statement); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			db.Close()

@@ -239,7 +239,9 @@ func (a *alerter) evaluate(ctx context.Context) {
 		COALESCE((SELECT p.device_id FROM links l JOIN interfaces p ON p.id = CASE WHEN l.a_interface_id=i.id THEN l.b_interface_id ELSE l.a_interface_id END
 			WHERE l.a_interface_id=i.id OR l.b_interface_id=i.id LIMIT 1), 0),
 		d.ignore_pause OR EXISTS (SELECT 1 FROM links l JOIN interfaces p ON p.id = CASE WHEN l.a_interface_id=i.id THEN l.b_interface_id ELSE l.a_interface_id END
-			JOIN devices pd ON pd.id=p.device_id WHERE (l.a_interface_id=i.id OR l.b_interface_id=i.id) AND pd.ignore_pause=1)
+			JOIN devices pd ON pd.id=p.device_id WHERE (l.a_interface_id=i.id OR l.b_interface_id=i.id) AND pd.ignore_pause=1),
+		d.ignore_errors OR EXISTS (SELECT 1 FROM links l JOIN interfaces p ON p.id = CASE WHEN l.a_interface_id=i.id THEN l.b_interface_id ELSE l.a_interface_id END
+			JOIN devices pd ON pd.id=p.device_id WHERE (l.a_interface_id=i.id OR l.b_interface_id=i.id) AND pd.ignore_errors=1)
 		FROM interfaces i JOIN devices d ON d.id=i.device_id
 		WHERE d.os!='external' AND (i.alert=1 OR EXISTS (SELECT 1 FROM links l WHERE l.a_interface_id=i.id OR l.b_interface_id=i.id))`)
 	if err != nil {
@@ -253,13 +255,14 @@ func (a *alerter) evaluate(ctx context.Context) {
 		var device, port, deviceStatus, status string
 		var rxErr, txErr, rxPause sql.NullFloat64
 		var sampled sql.NullInt64
-		var ignorePause bool
-		if rows.Scan(&id, &t.deviceID, &device, &port, &t.address, &deviceStatus, &status, &rxErr, &txErr, &rxPause, &sampled, &t.peerID, &ignorePause) == nil {
+		var ignorePause, ignoreErrors bool
+		if rows.Scan(&id, &t.deviceID, &device, &port, &t.address, &deviceStatus, &status, &rxErr, &txErr, &rxPause, &sampled, &t.peerID, &ignorePause, &ignoreErrors) == nil {
 			t.key, t.kind, t.interfaceID, t.title = fmt.Sprintf("p:%d", id), "port", &id, device+" / "+port
 			t.down, t.skip = status == "down", deviceStatus != "online"
 			targets = append(targets, t)
-			// The same ports alarm when their error counters climb fast.
-			if cfg.ErrorsPerMinute > 0 {
+			// The same ports alarm when their error counters climb fast, unless the device or one
+			// linked to it ignores errors; an open error alarm then closes quietly.
+			if cfg.ErrorsPerMinute > 0 && !ignoreErrors {
 				e := t
 				e.key, e.kind, e.clearAfter, e.down = fmt.Sprintf("e:%d", id), "errors", errorClearAfter, false
 				e.skip = t.skip || !rxErr.Valid || !txErr.Valid || !sampled.Valid || now-sampled.Int64 > 45

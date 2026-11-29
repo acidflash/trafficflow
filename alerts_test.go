@@ -493,6 +493,53 @@ func TestAlertIgnorePauseOnServerWithSecondLink(t *testing.T) {
 	}
 }
 
+// A server set to ignore errors silences the error alarm on the switch port it hangs on, until
+// the cable is fixed; its pause flag stays as it was and the port still alarms when it goes down.
+func TestAlertIgnoreErrorsOnServer(t *testing.T) {
+	s := testStore(t)
+	srv := &server{store: s}
+	secret, _ := s.encrypt(`{"community":"c"}`)
+	_, _ = s.db.Exec("INSERT INTO devices(name,address,os,snmp_version,credential,status) VALUES('core','192.0.2.1','swos','2c',?,'online')", secret)
+	_, _ = s.db.Exec("INSERT INTO devices(name,address,os,kind,snmp_version,credential,status,ignore_pause) VALUES('nas','external:1','external','server','',?,'unknown',1)", secret)
+	_, _ = s.db.Exec("INSERT INTO interfaces(device_id,if_index,name,status,rx_errors,tx_errors,last_sample,first_up) VALUES(1,1,'ether1','up',11,0,?,1),(2,1,'Anslutning','unknown',NULL,NULL,NULL,1)", time.Now().Unix())
+	_, _ = s.db.Exec("INSERT INTO links(a_interface_id,b_interface_id,source) VALUES(1,2,'manual')")
+	a, sent := testAlerter(s)
+	a.evaluate(t.Context())
+	a.evaluate(t.Context())
+	if got := sent(); len(got) != 1 || got[0][0].Kind != "errors" {
+		t.Fatalf("want an error alarm, got %v", got)
+	}
+	req := httptest.NewRequest("PUT", "/api/devices/2/alerts", strings.NewReader(`{"ignoreErrors":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("id", "2")
+	rec := httptest.NewRecorder()
+	srv.deviceAlerts(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	var pause, errs bool
+	_ = s.db.QueryRow("SELECT ignore_pause,ignore_errors FROM devices WHERE id=2").Scan(&pause, &errs)
+	if !pause || !errs {
+		t.Fatalf("flags pause=%v errors=%v, want both on", pause, errs)
+	}
+	for range 3 {
+		a.evaluate(t.Context())
+	}
+	if got := sent(); len(got) != 0 {
+		t.Fatalf("error alarm despite ignore: %v", got)
+	}
+	var open int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM alarms WHERE cleared_at IS NULL").Scan(&open); err != nil || open != 0 {
+		t.Fatalf("open alarms %d, %v", open, err)
+	}
+	_, _ = s.db.Exec("UPDATE interfaces SET status='down' WHERE id=1")
+	a.evaluate(t.Context())
+	a.evaluate(t.Context())
+	if got := sent(); len(got) != 1 || len(got[0]) != 1 || got[0][0].Kind != "port" {
+		t.Fatalf("want a port alarm, got %v", got)
+	}
+}
+
 func TestAlertNewPort(t *testing.T) {
 	s := testStore(t)
 	secret, _ := s.encrypt(`{"community":"c"}`)
